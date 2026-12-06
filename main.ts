@@ -510,12 +510,13 @@ function buildPruningTables(mt) {
 
 const ALL_MOVES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 const REV_MOVES = [...ALL_MOVES].reverse();
-const MAX_P1 = 12;
+const MAX_P1 = 13;
 // G1 move index -> inverse G1 move index (U<->U', D<->D', halves self-inverse).
 const INV_G1 = [2, 1, 0, 3, 4, 7, 6, 5, 8, 9];
 // Meet-in-the-middle table depth for phase 2 (states within this many G1
 // moves of solved, with their shortest sequence).
 const MEET_DEPTH = 7;
+const JOBS = 3;
 
 class Solver {
   constructor() {
@@ -652,7 +653,7 @@ class Solver {
       if (depth + h >= bestLen) return;
       if (h > rem) return;
       const nBefore = ctr.n;
-      const sol2 = this.solvePhase2(cp0, ep0, fb0, rem, bestLen - depth - 1, ctr, 20000, 4);
+      const sol2 = this.solvePhase2(cp0, ep0, fb0, rem, bestLen - depth - 1, ctr, 100000, 6);
       stats.p2nodes += ctr.n - nBefore;
       stats.p2calls++;
       if (sol2 !== null) {
@@ -702,26 +703,24 @@ class Solver {
     const consider = (moves, tag) => {
       if (moves && moves.length < bestLen) { best = moves; bestLen = moves.length; log.push(tag + ':' + moves.length); }
     };
-    const runJob = (st, maxDepth, budget, mapBack, tag, moveOrder) => {
-      if (spent >= nodeBudgetTotal || bestLen <= 15) return;
-      const b = Math.min(budget, nodeBudgetTotal - spent);
-      const r = this.solveTwoPhase(st, maxDepth, b, moveOrder || ALL_MOVES);
+    const jobs = Math.max(1, JOBS);
+    const perJob = Math.floor(nodeBudgetTotal / jobs);
+    const inv = invertState(state);
+    const queue = [];
+    queue.push([state, null, 'o', ALL_MOVES]);
+    queue.push([inv, (mv) => invertMoves(mv), 'i', ALL_MOVES]);
+    for (let k = 2; k < jobs; k++) {
+      const rev = (k % 2) === 0;
+      if (rev) queue.push([state, null, 'or' + k, REV_MOVES]);
+      else queue.push([inv, (mv) => invertMoves(mv), 'ir' + k, REV_MOVES]);
+    }
+    for (const [st, mapBack, tag, order] of queue) {
+      if (spent >= nodeBudgetTotal || bestLen <= 15) break;
+      const b = Math.min(perJob, nodeBudgetTotal - spent);
+      const r = this.solveTwoPhase(st, 22, b, order);
       spent += r.nodes;
       if (r.moves) consider(mapBack ? mapBack(r.moves) : r.moves, tag);
-      log.push(tag + ' nodes=' + r.nodes + (r.aborted ? ' ABORT' : ''));
-    };
-    // 1. original, maxDepth 22
-    runJob(state, 22, 15000000, null, 'orig22');
-    // 2. inverse cube (solve the inverse, invert the solution back)
-    const inv = invertState(state);
-    runJob(inv, 22, 15000000, (mv) => invertMoves(mv), 'inv22');
-    // 3. original with reversed move order (different DFS branch = different solutions)
-    if (bestLen > 19 && spent < nodeBudgetTotal) {
-      runJob(state, 22, nodeBudgetTotal - spent, null, 'orig22rev', REV_MOVES);
-    }
-    // 4. inverse with reversed move order, only if still long and budget remains
-    if (bestLen > 19 && spent < nodeBudgetTotal) {
-      runJob(inv, 22, nodeBudgetTotal - spent, (mv) => invertMoves(mv), 'inv22rev', REV_MOVES);
+      log.push(tag + ' len=' + (r.moves ? r.moves.length : 0) + ' n=' + r.nodes + (r.aborted ? ' A' : ''));
     }
     return { moves: best, nodes: spent, log };
   }
@@ -738,7 +737,7 @@ for (const id of readdirSync(I).sort()) {
   const st = fromFacelets(facelets);
   let text = '\n';
   if (st) {
-    const r = solver.solveCube(st, 45000000);
+    const r = solver.solveCube(st, 60000000);
     if (r.moves) text = movesToString(r.moves) + '\n';
   }
   mkdirSync(join(O, id), { recursive: true });
